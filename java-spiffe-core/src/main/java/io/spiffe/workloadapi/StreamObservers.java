@@ -87,6 +87,7 @@ final class StreamObservers {
             private void handleX509ContextRetry(Throwable t) {
                 if (retryHandler.shouldRetry()) {
                     log.log(Level.FINE, "Retrying connecting to Workload API to register X.509 context watcher");
+                    notifyRetry(watcher, t);
                     boolean retryScheduled = retryHandler.tryScheduleRetry(() ->
                             cancellableContext.run(
                                     () -> workloadApiAsyncStub.fetchX509SVID(newX509SvidRequest(),
@@ -157,6 +158,7 @@ final class StreamObservers {
             private void handleX509BundlesRetry(Throwable t) {
                 if (retryHandler.shouldRetry()) {
                     log.log(Level.FINE, "Retrying connecting to Workload API to register X.509 bundles watcher");
+                    notifyRetry(watcher, t);
                     boolean retryScheduled = retryHandler.tryScheduleRetry(() ->
                             cancellableContext.run(
                                     () -> workloadApiAsyncStub.fetchX509Bundles(newX509BundlesRequest(),
@@ -226,6 +228,7 @@ final class StreamObservers {
             private void handleJwtBundleRetry(Throwable t) {
                 if (retryHandler.shouldRetry()) {
                     log.log(Level.FINE, "Retrying connecting to Workload API to register JWT Bundles watcher");
+                    notifyRetry(watcher, t);
                     boolean retryScheduled = retryHandler.tryScheduleRetry(() ->
                             cancellableContext.run(() -> workloadApiAsyncStub.fetchJWTBundles(newJwtBundlesRequest(),
                                     this)));
@@ -242,6 +245,16 @@ final class StreamObservers {
                 handleJwtBundleRetry(streamCompletedByServer());
             }
         };
+    }
+
+    // Called before each retry is scheduled. An exception from the watcher is logged so that it doesn't stop the
+    // retry: it would otherwise escape the gRPC observer callback.
+    private static void notifyRetry(final Watcher<?> watcher, final Throwable t) {
+        try {
+            watcher.onRetry(t);
+        } catch (RuntimeException e) {
+            log.log(Level.WARNING, "Watcher onRetry callback failed", e);
+        }
     }
 
     // The SPIFFE Workload API says that a client should establish a new

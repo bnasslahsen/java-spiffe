@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+* Add `Watcher.onRetry(Throwable)`, a default no-op method that `watchX509Context`, `watchX509Bundles` and `watchJwtBundles` call with each error they retry, before scheduling the retry. Retried errors such as `PERMISSION_DENIED` before the first update, which the SPIRE agent returns for a workload that has no registration entry, or `UNAVAILABLE` while the agent is down, weren't passed to the watcher, so it could not tell why no update arrived.
+* Include the last retried error in the initialization timeout of `DefaultX509Source`, `DefaultJwtSource` and `CachedJwtSource`, for example `Timeout waiting for X.509 Context update; last error: PERMISSION_DENIED: no identity issued`. The error is also the cause of the `TimeoutException`. The exception types are unchanged.
+
 ### Fixed
 
 * Keep updates arriving when `ClientOptions.executorService` is a small fixed pool. Over `unix:`, each reconnect or failed connection attempt could occupy another of its threads, up to two per CPU core. Once none was left for callbacks, updates stopped without an error, and sources kept serving their last SVID and bundles. Each client now occupies one thread for its connection, so a pool of two is enough for one client. The default executor wasn't affected.

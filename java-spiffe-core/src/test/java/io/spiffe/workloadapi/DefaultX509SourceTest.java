@@ -296,7 +296,7 @@ class DefaultX509SourceTest {
 
         for (int attempt = 0; attempt < 2; attempt++) {
             X509SourceException e = assertThrows(X509SourceException.class, () -> DefaultX509Source.newSource(options));
-            assertEquals("Timeout waiting for X.509 Context update", e.getCause().getMessage());
+            assertTrue(e.getCause().getMessage().startsWith("Timeout waiting for X.509 Context update"), e.getCause().getMessage());
         }
 
         assertNull(options.getWorkloadApiClient());
@@ -314,7 +314,7 @@ class DefaultX509SourceTest {
         X509SourceException e = assertThrows(X509SourceException.class, () -> DefaultX509Source.newSource(options));
         long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
 
-        assertEquals("Timeout waiting for X.509 Context update", e.getCause().getMessage());
+        assertTrue(e.getCause().getMessage().startsWith("Timeout waiting for X.509 Context update"), e.getCause().getMessage());
         assertTrue(elapsedMillis >= 500, "newSource gave up after " + elapsedMillis + " ms, before the 500 ms timeout");
     }
 

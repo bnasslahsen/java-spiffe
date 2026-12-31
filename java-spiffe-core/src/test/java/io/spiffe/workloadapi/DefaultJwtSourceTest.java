@@ -388,7 +388,7 @@ class DefaultJwtSourceTest {
             fail();
         } catch (JwtSourceException e) {
             assertEquals("Error creating JWT source", e.getMessage());
-            assertEquals("Timeout waiting for JWT bundles update", e.getCause().getMessage());
+            assertTrue(e.getCause().getMessage().startsWith("Timeout waiting for JWT bundles update"), e.getCause().getMessage());
         } catch (SocketEndpointAddressException e) {
             fail();
         }
@@ -403,7 +403,7 @@ class DefaultJwtSourceTest {
 
         for (int attempt = 0; attempt < 2; attempt++) {
             JwtSourceException e = assertThrows(JwtSourceException.class, () -> DefaultJwtSource.newSource(options));
-            assertEquals("Timeout waiting for JWT bundles update", e.getCause().getMessage());
+            assertTrue(e.getCause().getMessage().startsWith("Timeout waiting for JWT bundles update"), e.getCause().getMessage());
         }
 
         assertNull(options.getWorkloadApiClient());
@@ -422,7 +422,7 @@ class DefaultJwtSourceTest {
         JwtSourceException e = assertThrows(JwtSourceException.class, () -> DefaultJwtSource.newSource(options));
         long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
 
-        assertEquals("Timeout waiting for JWT bundles update", e.getCause().getMessage());
+        assertTrue(e.getCause().getMessage().startsWith("Timeout waiting for JWT bundles update"), e.getCause().getMessage());
         assertTrue(elapsedMillis >= 500, "newSource gave up after " + elapsedMillis + " ms, before the 500 ms timeout");
     }
 

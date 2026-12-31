@@ -3,6 +3,7 @@ package io.spiffe.workloadapi.internal;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public final class ThreadUtils {
 
@@ -25,6 +26,25 @@ public final class ThreadUtils {
             return true;
         }
         return latch.await(toNanosSaturated(timeout), TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * Creates the exception thrown when a source times out waiting for its first update. The last error retried
+     * before the timeout, if any, is appended to the message and set as the cause, so that the exception says why
+     * no update arrived.
+     *
+     * @param message        the message, without the error
+     * @param lastRetryError the last error retried before the timeout, or {@code null} if there was none
+     * @return the exception to throw
+     */
+    public static TimeoutException initTimeoutException(final String message, final Throwable lastRetryError) {
+        if (lastRetryError == null) {
+            return new TimeoutException(message);
+        }
+        String reason = lastRetryError.getMessage() != null ? lastRetryError.getMessage() : lastRetryError.toString();
+        TimeoutException e = new TimeoutException(message + "; last error: " + reason);
+        e.initCause(lastRetryError);
+        return e;
     }
 
     private static long toNanosSaturated(final Duration duration) {

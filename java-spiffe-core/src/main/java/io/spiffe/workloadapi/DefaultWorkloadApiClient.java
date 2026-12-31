@@ -44,6 +44,8 @@ import static org.apache.commons.lang3.StringUtils.EMPTY;
  * <p>
  * The watch methods retry eligible errors with exponential backoff. A stream that the server completes
  * without an error is retried the same way, and a terminal error for it has an {@code EOFException} cause.
+ * Each retried error is passed to {@link Watcher#onRetry(Throwable)} before the retry is scheduled, including
+ * the errors that are not reported to {@code onError}.
  * <p>
  * Before the first successfully delivered update, {@code PERMISSION_DENIED} is not reported while
  * retries can be scheduled.

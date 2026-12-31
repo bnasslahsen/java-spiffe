@@ -26,6 +26,7 @@ import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
 import static io.spiffe.workloadapi.internal.ThreadUtils.await;
+import static io.spiffe.workloadapi.internal.ThreadUtils.initTimeoutException;
 
 /**
  * Represents a source of X.509 SVIDs and X.509 bundles maintained via the Workload API.
@@ -110,6 +111,8 @@ public final class DefaultX509Source implements X509Source {
      * <p>
      * With the default client, {@code PERMISSION_DENIED} is retried with backoff. Set a nonzero
      * {@code initTimeout} to bound the wait for an unregistered workload.
+     * If the timeout expires, the cause of the exception thrown is a {@link java.util.concurrent.TimeoutException}
+     * whose message includes the last error retried before it, such as {@code PERMISSION_DENIED}, if there was one.
      * <p>
      * The {@link WorkloadApiClient} can be provided in the options, if it is not,
      * a new client is created.
@@ -232,10 +235,11 @@ public final class DefaultX509Source implements X509Source {
     private void init(final Duration timeout) throws TimeoutException, InterruptedException {
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<Throwable> initError = new AtomicReference<>();
-        setX509ContextWatcher(done, initError);
+        AtomicReference<Throwable> lastRetryError = new AtomicReference<>();
+        setX509ContextWatcher(done, initError, lastRetryError);
 
         if (!await(done, timeout)) {
-            throw new TimeoutException("Timeout waiting for X.509 Context update");
+            throw initTimeoutException("Timeout waiting for X.509 Context update", lastRetryError.get());
         }
         Throwable error = initError.get();
         if (error != null) {
@@ -243,7 +247,8 @@ public final class DefaultX509Source implements X509Source {
         }
     }
 
-    private void setX509ContextWatcher(final CountDownLatch done, final AtomicReference<Throwable> initError) {
+    private void setX509ContextWatcher(final CountDownLatch done, final AtomicReference<Throwable> initError,
+            final AtomicReference<Throwable> lastRetryError) {
         workloadApiClient.watchX509Context(new Watcher<X509Context>() {
             @Override
             public void onUpdate(final X509Context update) {
@@ -273,6 +278,14 @@ public final class DefaultX509Source implements X509Source {
                 if (done.getCount() > 0) {
                     initError.compareAndSet(null, error);
                     done.countDown();
+                }
+            }
+
+            @Override
+            public void onRetry(final Throwable error) {
+                // Kept until the first update, to explain an initialization timeout.
+                if (done.getCount() > 0) {
+                    lastRetryError.set(error);
                 }
             }
         });

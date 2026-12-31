@@ -58,8 +58,10 @@ class StreamObserversTest {
             order.verify(retryHandler).reset();
             order.verify(watcher).onError(any(Throwable.class));
             order.verify(retryHandler).shouldRetry();
+            order.verify(watcher).onRetry(denial);
             order.verify(retryHandler).tryScheduleRetry(any(Runnable.class));
             order.verify(retryHandler).shouldRetry();
+            order.verify(watcher).onRetry(any(Throwable.class));
             order.verify(retryHandler).tryScheduleRetry(any(Runnable.class));
             order.verifyNoMoreInteractions();
             assertWatcherError(watcher, watchType, denial);
@@ -91,8 +93,10 @@ class StreamObserversTest {
             InOrder order = inOrder(watcher);
             order.verify(watcher).onUpdate(any());
             order.verify(watcher).onError(errors.capture());
+            order.verify(watcher).onRetry(firstDenial);
             order.verify(watcher).onUpdate(any());
             order.verify(watcher).onError(errors.capture());
+            order.verify(watcher).onRetry(secondDenial);
             order.verifyNoMoreInteractions();
             assertInstanceOf(watchType.errorType, errors.getAllValues().get(0));
             assertSame(firstDenial, errors.getAllValues().get(0).getCause());
@@ -215,8 +219,10 @@ class StreamObserversTest {
             InOrder order = inOrder(watcher, retryHandler);
             order.verify(retryHandler).shouldRetry();
             if (shouldRetry) {
+                order.verify(watcher).onRetry(denial);
                 order.verify(retryHandler).tryScheduleRetry(any(Runnable.class));
             } else {
+                verify(watcher, never()).onRetry(any(Throwable.class));
                 verify(retryHandler, never()).tryScheduleRetry(any(Runnable.class));
             }
             order.verify(watcher).onError(errors.getValue());
@@ -293,10 +299,12 @@ class StreamObserversTest {
         try {
             StreamObserver<?> streamObserver =
                     newStreamObserver(watchType, watcher, retryHandler, cancellableContext);
-            streamObserver.onError(Status.PERMISSION_DENIED.asRuntimeException());
+            Throwable denial = Status.PERMISSION_DENIED.withDescription("no identity issued").asRuntimeException();
+            streamObserver.onError(denial);
 
             verify(retryHandler).shouldRetry();
             verify(retryHandler).tryScheduleRetry(any(Runnable.class));
+            verify(watcher).onRetry(denial);
             verify(watcher, never()).onError(any(Throwable.class));
         } finally {
             cancellableContext.close();
@@ -318,6 +326,7 @@ class StreamObserversTest {
 
             ArgumentCaptor<Throwable> errorCaptor = ArgumentCaptor.forClass(Throwable.class);
             verify(watcher).onError(errorCaptor.capture());
+            verify(watcher, never()).onRetry(any(Throwable.class));
             assertInstanceOf(watchType.errorType, errorCaptor.getValue());
             verify(retryHandler, never()).shouldRetry();
             verify(retryHandler, never()).tryScheduleRetry(any(Runnable.class));
@@ -462,6 +471,7 @@ class StreamObserversTest {
 
             verify(retryHandler).shouldRetry();
             verify(retryHandler).tryScheduleRetry(any(Runnable.class));
+            verify(watcher).onRetry(any(EOFException.class));
             verify(watcher, never()).onError(any(Throwable.class));
             assertFalse(cancellableContext.isCancelled());
         } finally {

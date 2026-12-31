@@ -16,6 +16,12 @@ import java.time.Duration;
 public class WorkloadApiClientTestUtil {
 
     static DefaultWorkloadApiClient create(SpiffeWorkloadAPIGrpc.SpiffeWorkloadAPIImplBase fakeWorkloadApi, GrpcCleanupRule grpcCleanup) throws IOException {
+        return create(fakeWorkloadApi, grpcCleanup,
+                ExponentialBackoffPolicy.builder().maxRetries(1).maxDelay(Duration.ofMillis(1)).build());
+    }
+
+    static DefaultWorkloadApiClient create(SpiffeWorkloadAPIGrpc.SpiffeWorkloadAPIImplBase fakeWorkloadApi, GrpcCleanupRule grpcCleanup,
+                                           ExponentialBackoffPolicy backoffPolicy) throws IOException {
         // Generate a unique in-process server name.
         String serverName = InProcessServerBuilder.generateName();
 
@@ -38,6 +44,6 @@ public class WorkloadApiClientTestUtil {
         return new DefaultWorkloadApiClient(workloadAPIStub,
                 workloadApiBlockingStub,
                 new ManagedChannelWrapper(inProcessChannel),
-                ExponentialBackoffPolicy.builder().maxRetries(1).maxDelay(Duration.ofMillis(1)).build());
+                backoffPolicy);
     }
 }
