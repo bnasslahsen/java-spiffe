@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+* `DefaultWorkloadApiClient.ClientOptions.builder().fetchTimeout(Duration)` sets a deadline on each one-shot call of the client: `fetchX509Context`, `fetchX509Bundles`, `fetchJwtSvid`, `fetchJwtSvids`, `fetchJwtBundles` and `validateJwtSvid`. A call that exceeds it fails with the checked exception it declares, with a `DEADLINE_EXCEEDED` cause. Watches have no deadline. Without the option, one-shot calls still have no deadline.
+
 ### Fixed
 
 * Keep updates arriving when `ClientOptions.executorService` is a small fixed pool. Over `unix:`, each reconnect or failed connection attempt could occupy another of its threads, up to two per CPU core. Once none was left for callbacks, updates stopped without an error, and sources kept serving their last SVID and bundles. Each client now occupies one thread for its connection, so a pool of two is enough for one client. The default executor wasn't affected.

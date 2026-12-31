@@ -2,6 +2,7 @@ package io.spiffe.workloadapi;
 
 import io.grpc.Context;
 import io.grpc.ManagedChannel;
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import io.spiffe.bundle.jwtbundle.JwtBundleSet;
 import io.spiffe.bundle.x509bundle.X509BundleSet;
@@ -24,6 +25,7 @@ import io.spiffe.workloadapi.retry.RetryHandler;
 import org.apache.commons.lang3.StringUtils;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -67,6 +69,10 @@ import static org.apache.commons.lang3.StringUtils.EMPTY;
  * {@code CANCELLED} cause. A watch that is waiting to retry has its pending retry cancelled and normally
  * reports nothing. A retry that is already running when the client is closed can still report a
  * {@code CANCELLED} error.
+ * <p>
+ * The one-shot calls have no deadline unless {@link ClientOptions.Builder#fetchTimeout(Duration)} sets one. Without
+ * it, a call to a Workload API that accepts the connection but never answers blocks until the caller's gRPC
+ * {@link Context} is cancelled or the channel is shut down. The watch methods never have a deadline.
  */
 public final class DefaultWorkloadApiClient implements WorkloadApiClient {
 
@@ -90,6 +96,9 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
 
     private final ExecutorService executorService;
 
+    // Deadline of each one-shot call, null for none. Watches don't use it.
+    private final Duration fetchTimeout;
+
     private volatile boolean closed;
 
     private DefaultWorkloadApiClient(final SpiffeWorkloadAPIStub workloadApiAsyncStub,
@@ -97,7 +106,8 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
                                      final ManagedChannelWrapper managedChannel,
                                      final ExponentialBackoffPolicy exponentialBackoffPolicy,
                                      final ScheduledExecutorService retryExecutor,
-                                     final ExecutorService executorService) {
+                                     final ExecutorService executorService,
+                                     final Duration fetchTimeout) {
         this.workloadApiAsyncStub = workloadApiAsyncStub;
         this.workloadApiBlockingStub = workloadApiBlockingStub;
         this.managedChannel = managedChannel;
@@ -105,20 +115,23 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
         this.exponentialBackoffPolicy = exponentialBackoffPolicy;
         this.retryExecutor = retryExecutor;
         this.executorService = executorService;
+        this.fetchTimeout = fetchTimeout;
     }
 
     DefaultWorkloadApiClient(final SpiffeWorkloadAPIStub workloadApiAsyncStub,
                              final SpiffeWorkloadAPIBlockingStub workloadApiBlockingStub,
                              final ManagedChannelWrapper managedChannel,
                              final ExponentialBackoffPolicy backoffPolicy) {
+        this(workloadApiAsyncStub, workloadApiBlockingStub, managedChannel, backoffPolicy, null);
+    }
 
-        this.workloadApiAsyncStub = workloadApiAsyncStub;
-        this.workloadApiBlockingStub = workloadApiBlockingStub;
-        this.exponentialBackoffPolicy = backoffPolicy;
-        this.executorService = Executors.newCachedThreadPool();
-        this.retryExecutor = Executors.newSingleThreadScheduledExecutor();
-        this.cancellableContexts = Collections.synchronizedList(new ArrayList<>());
-        this.managedChannel = managedChannel;
+    DefaultWorkloadApiClient(final SpiffeWorkloadAPIStub workloadApiAsyncStub,
+                             final SpiffeWorkloadAPIBlockingStub workloadApiBlockingStub,
+                             final ManagedChannelWrapper managedChannel,
+                             final ExponentialBackoffPolicy backoffPolicy,
+                             final Duration fetchTimeout) {
+        this(workloadApiAsyncStub, workloadApiBlockingStub, managedChannel, backoffPolicy,
+                Executors.newSingleThreadScheduledExecutor(), Executors.newCachedThreadPool(), fetchTimeout);
     }
 
     /**
@@ -181,7 +194,8 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
                 managedChannel,
                 exponentialBackoffPolicy,
                 retryExecutor,
-                executorService);
+                executorService,
+                options.fetchTimeout);
     }
 
     /**
@@ -192,7 +206,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
         try (final Context.CancellableContext cancellableContext = Context.current().withCancellation()) {
             return cancellableContext.call(this::callFetchX509Context);
         } catch (Exception e) {
-            throw new X509ContextException("Error fetching X509Context", e);
+            throw new X509ContextException(errorMessage("Error fetching X509Context", e), e);
         }
     }
 
@@ -227,7 +241,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
         try (final Context.CancellableContext cancellableContext = Context.current().withCancellation()) {
             return cancellableContext.call(this::callFetchX509Bundles);
         } catch (Exception e) {
-            throw new X509BundleException("Error fetching X.509 bundles", e);
+            throw new X509BundleException(errorMessage("Error fetching X.509 bundles", e), e);
         }
     }
 
@@ -265,7 +279,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
         try (Context.CancellableContext cancellableContext = Context.current().withCancellation()) {
             return cancellableContext.call(() -> callFetchJwtSvid(audParam));
         } catch (Exception e) {
-            throw new JwtSvidException("Error fetching JWT SVID", e);
+            throw new JwtSvidException(errorMessage("Error fetching JWT SVID", e), e);
         }
     }
 
@@ -286,7 +300,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
         try (Context.CancellableContext cancellableContext = Context.current().withCancellation()) {
             return cancellableContext.call(() -> callFetchJwtSvid(subject, audParam));
         } catch (Exception e) {
-            throw new JwtSvidException("Error fetching JWT SVID", e);
+            throw new JwtSvidException(errorMessage("Error fetching JWT SVID", e), e);
         }
     }
 
@@ -301,7 +315,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
         try (final Context.CancellableContext cancellableContext = Context.current().withCancellation()) {
             return cancellableContext.call(() -> callFetchJwtSvids(audParam));
         } catch (Exception e) {
-            throw new JwtSvidException("Error fetching JWT SVID", e);
+            throw new JwtSvidException(errorMessage("Error fetching JWT SVID", e), e);
         }
     }
 
@@ -324,7 +338,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
         try (final Context.CancellableContext cancellableContext = Context.current().withCancellation()) {
             return cancellableContext.call(() -> callFetchJwtSvids(subject, audParam));
         } catch (Exception e) {
-            throw new JwtSvidException("Error fetching JWT SVID", e);
+            throw new JwtSvidException(errorMessage("Error fetching JWT SVID", e), e);
         }
     }
 
@@ -337,7 +351,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
         try (Context.CancellableContext cancellableContext = Context.current().withCancellation()) {
             return cancellableContext.call(this::callFetchBundles);
         } catch (Exception e) {
-            throw new JwtBundleException("Error fetching JWT Bundles", e);
+            throw new JwtBundleException(errorMessage("Error fetching JWT Bundles", e), e);
         }
     }
 
@@ -357,9 +371,9 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
 
         Workload.ValidateJWTSVIDResponse response;
         try (final Context.CancellableContext cancellableContext = Context.current().withCancellation()) {
-            response = cancellableContext.call(() -> workloadApiBlockingStub.validateJWTSVID(request));
+            response = cancellableContext.call(() -> oneShotStub().validateJWTSVID(request));
         } catch (Exception e) {
-            throw new JwtSvidException("Error validating JWT SVID", e);
+            throw new JwtSvidException(errorMessage("Error validating JWT SVID", e), e);
         }
 
         if (response == null || StringUtils.isBlank(response.getSpiffeId())) {
@@ -500,6 +514,31 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
     }
 
 
+    // The blocking stub for a one-shot call, with the fetch timeout as its deadline if one is set. The deadline starts
+    // now, so the stub is created for each call.
+    private SpiffeWorkloadAPIBlockingStub oneShotStub() {
+        if (fetchTimeout == null) {
+            return workloadApiBlockingStub;
+        }
+        long timeoutNanos;
+        try {
+            timeoutNanos = fetchTimeout.toNanos();
+        } catch (ArithmeticException e) {
+            // more than about 292 years, which gRPC caps anyway
+            timeoutNanos = Long.MAX_VALUE;
+        }
+        return workloadApiBlockingStub.withDeadlineAfter(timeoutNanos, TimeUnit.NANOSECONDS);
+    }
+
+    // The message of the exception thrown by a one-shot call, which names the fetch timeout if the call exceeded a
+    // deadline while one is set. The deadline can also be one of the caller's gRPC Context, if that one is earlier.
+    private String errorMessage(final String message, final Exception e) {
+        if (fetchTimeout != null && Status.fromThrowable(e).getCode() == Status.Code.DEADLINE_EXCEEDED) {
+            return message + ": deadline exceeded, fetch timeout " + fetchTimeout;
+        }
+        return message;
+    }
+
     private void assertOpen() {
         if (closed) {
             throw new IllegalStateException("Cannot register watch on closed Workload API client");
@@ -507,12 +546,12 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
     }
 
     private X509Context callFetchX509Context() throws X509ContextException {
-        Iterator<Workload.X509SVIDResponse> x509SvidResponse = workloadApiBlockingStub.fetchX509SVID(newX509SvidRequest());
+        Iterator<Workload.X509SVIDResponse> x509SvidResponse = oneShotStub().fetchX509SVID(newX509SvidRequest());
         return GrpcConversionUtils.toX509Context(x509SvidResponse);
     }
 
     private X509BundleSet callFetchX509Bundles() throws X509BundleException {
-        Iterator<Workload.X509BundlesResponse> x509BundlesResponse = workloadApiBlockingStub.fetchX509Bundles(newX509BundlesRequest());
+        Iterator<Workload.X509BundlesResponse> x509BundlesResponse = oneShotStub().fetchX509Bundles(newX509BundlesRequest());
         return GrpcConversionUtils.toX509BundleSet(x509BundlesResponse);
     }
 
@@ -521,7 +560,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
                 .setSpiffeId(subject.toString())
                 .addAllAudience(audience)
                 .build();
-        Workload.JWTSVIDResponse response = workloadApiBlockingStub.fetchJWTSVID(jwtSvidRequest);
+        Workload.JWTSVIDResponse response = oneShotStub().fetchJWTSVID(jwtSvidRequest);
         return processJwtSvidResponse(response, audience, true).get(0);
     }
 
@@ -529,7 +568,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
         Workload.JWTSVIDRequest jwtSvidRequest = Workload.JWTSVIDRequest.newBuilder()
                 .addAllAudience(audience)
                 .build();
-        Workload.JWTSVIDResponse response = workloadApiBlockingStub.fetchJWTSVID(jwtSvidRequest);
+        Workload.JWTSVIDResponse response = oneShotStub().fetchJWTSVID(jwtSvidRequest);
         return processJwtSvidResponse(response, audience, true).get(0);
     }
 
@@ -538,7 +577,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
                 .setSpiffeId(subject.toString())
                 .addAllAudience(audience)
                 .build();
-        Workload.JWTSVIDResponse response = workloadApiBlockingStub.fetchJWTSVID(jwtSvidRequest);
+        Workload.JWTSVIDResponse response = oneShotStub().fetchJWTSVID(jwtSvidRequest);
         return processJwtSvidResponse(response, audience, false);
     }
 
@@ -546,7 +585,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
         Workload.JWTSVIDRequest jwtSvidRequest = Workload.JWTSVIDRequest.newBuilder()
                 .addAllAudience(audience)
                 .build();
-        Workload.JWTSVIDResponse response = workloadApiBlockingStub.fetchJWTSVID(jwtSvidRequest);
+        Workload.JWTSVIDResponse response = oneShotStub().fetchJWTSVID(jwtSvidRequest);
         return processJwtSvidResponse(response, audience, false);
     }
 
@@ -574,7 +613,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
 
     private JwtBundleSet callFetchBundles() throws JwtBundleException {
         Workload.JWTBundlesRequest request = Workload.JWTBundlesRequest.newBuilder().build();
-        Iterator<Workload.JWTBundlesResponse> bundlesResponse = workloadApiBlockingStub.fetchJWTBundles(request);
+        Iterator<Workload.JWTBundlesResponse> bundlesResponse = oneShotStub().fetchJWTBundles(request);
         return GrpcConversionUtils.toJwtBundleSet(bundlesResponse);
     }
 
@@ -626,6 +665,9 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
      * to the Workload API. If it is not provided, an <code>Executors.newSingleThreadScheduledExecutor()</code> is used
      * by default. The retryExecutorService provided will be shutdown when the WorkloadApiClient instance is closed.
      * The client cancels its own pending retries first. Other tasks submitted to the executor are not cancelled.
+     * <p>
+     * <code>fetchTimeout</code> The deadline of each one-shot call to the Workload API, set with
+     * {@link Builder#fetchTimeout(Duration)}. If it is not provided, the one-shot calls have no deadline.
      */
     public final static class ClientOptions {
 
@@ -633,6 +675,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
         private ExponentialBackoffPolicy exponentialBackoffPolicy;
         private ExecutorService executorService;
         private ScheduledExecutorService retryExecutorService;
+        private Duration fetchTimeout;
 
         public ClientOptions(String spiffeSocketPath,
                              ExponentialBackoffPolicy exponentialBackoffPolicy,
@@ -644,10 +687,19 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
                              ExponentialBackoffPolicy exponentialBackoffPolicy,
                              ExecutorService executorService,
                              ScheduledExecutorService retryExecutorService) {
+            this(spiffeSocketPath, exponentialBackoffPolicy, executorService, retryExecutorService, null);
+        }
+
+        private ClientOptions(String spiffeSocketPath,
+                              ExponentialBackoffPolicy exponentialBackoffPolicy,
+                              ExecutorService executorService,
+                              ScheduledExecutorService retryExecutorService,
+                              Duration fetchTimeout) {
             this.spiffeSocketPath = spiffeSocketPath;
             this.exponentialBackoffPolicy = exponentialBackoffPolicy;
             this.executorService = executorService;
             this.retryExecutorService = retryExecutorService;
+            this.fetchTimeout = fetchTimeout;
         }
 
         public String getSpiffeSocketPath() {
@@ -666,6 +718,15 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
             return retryExecutorService;
         }
 
+        /**
+         * Returns the deadline of each one-shot call to the Workload API.
+         *
+         * @return the fetch timeout, or {@code null} if the one-shot calls have no deadline
+         */
+        public Duration getFetchTimeout() {
+            return fetchTimeout;
+        }
+
         public static Builder builder() {
             return new Builder();
         }
@@ -675,6 +736,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
             private ExponentialBackoffPolicy exponentialBackoffPolicy;
             private ExecutorService executorService;
             private ScheduledExecutorService retryExecutorService;
+            private Duration fetchTimeout;
 
             public Builder spiffeSocketPath(String spiffeSocketPath) {
                 this.spiffeSocketPath = spiffeSocketPath;
@@ -696,12 +758,38 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
                 return this;
             }
 
+            /**
+             * Sets the deadline of each one-shot call of the client: {@code fetchX509Context},
+             * {@code fetchX509Bundles}, {@code fetchJwtSvid}, {@code fetchJwtSvids}, {@code fetchJwtBundles} and
+             * {@code validateJwtSvid}. The watch methods don't have a deadline.
+             * <p>
+             * A call that doesn't complete within the timeout fails with the checked exception it declares, whose
+             * cause is a {@link io.grpc.StatusRuntimeException} with status {@code DEADLINE_EXCEEDED}. If the
+             * caller's gRPC {@link Context} has an earlier deadline, that one applies.
+             * <p>
+             * If it is not set, the one-shot calls have no deadline.
+             *
+             * @param fetchTimeout the deadline of each one-shot call, counted from the start of the call
+             * @return this builder
+             * @throws NullPointerException     if {@code fetchTimeout} is null
+             * @throws IllegalArgumentException if {@code fetchTimeout} is zero or negative
+             */
+            public Builder fetchTimeout(Duration fetchTimeout) {
+                Objects.requireNonNull(fetchTimeout, "fetchTimeout must not be null");
+                if (fetchTimeout.isZero() || fetchTimeout.isNegative()) {
+                    throw new IllegalArgumentException("fetchTimeout must be positive: " + fetchTimeout);
+                }
+                this.fetchTimeout = fetchTimeout;
+                return this;
+            }
+
             public ClientOptions build() {
                 return new ClientOptions(
                         spiffeSocketPath,
                         exponentialBackoffPolicy,
                         executorService,
-                        retryExecutorService
+                        retryExecutorService,
+                        fetchTimeout
                 );
             }
         }
@@ -714,12 +802,14 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
             return Objects.equals(spiffeSocketPath, that.spiffeSocketPath)
                     && Objects.equals(exponentialBackoffPolicy, that.exponentialBackoffPolicy)
                     && Objects.equals(executorService, that.executorService)
-                    && Objects.equals(retryExecutorService, that.retryExecutorService);
+                    && Objects.equals(retryExecutorService, that.retryExecutorService)
+                    && Objects.equals(fetchTimeout, that.fetchTimeout);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(spiffeSocketPath, exponentialBackoffPolicy, executorService, retryExecutorService);
+            return Objects.hash(spiffeSocketPath, exponentialBackoffPolicy, executorService, retryExecutorService,
+                    fetchTimeout);
         }
 
         @Override
@@ -729,6 +819,7 @@ public final class DefaultWorkloadApiClient implements WorkloadApiClient {
                     ", exponentialBackoffPolicy=" + exponentialBackoffPolicy +
                     ", executorService=" + executorService +
                     ", retryExecutorService=" + retryExecutorService +
+                    ", fetchTimeout=" + fetchTimeout +
                     '}';
         }
     }
